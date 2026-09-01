@@ -19,10 +19,15 @@ struct ContentView: View {
             Image(systemName: "globe")
                 .imageScale(.large)
                 .font(.system(size: 48))
-                .foregroundStyle(.tint)
+                .foregroundStyle(
+                    LinearGradient(colors: [Color(red: 0.40, green: 0.63, blue: 0.96),
+                                            Color(red: 0.23, green: 0.75, blue: 0.95)],
+                                   startPoint: .leading,
+                                   endPoint: .trailing))
                 .padding(.top, 40)
             Text("导入 HTML 站点进行预览")
                 .font(.headline)
+                .foregroundStyle(.white)
             VStack(spacing: 12) {
                 Button {
                     showFolderPicker = true
@@ -43,6 +48,7 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
+                .tint(.white)
                 .fileImporter(isPresented: $showArchivePicker,
                               allowedContentTypes: [.zip]) { result in
                     handleImport(result, action: importer.importArchive)
@@ -57,6 +63,12 @@ struct ContentView: View {
             }
         }
         .padding()
+        .background(
+            LinearGradient(colors: [Color(red: 0.13, green: 0.15, blue: 0.35),
+                                    Color(red: 0.09, green: 0.12, blue: 0.26)],
+                           startPoint: .top,
+                           endPoint: .bottom)
+            .ignoresSafeArea())
         .fullScreenCover(item: $importer.site) { site in
             PreviewScreen(site: site)
         }
@@ -75,7 +87,7 @@ struct ContentView: View {
 
     private var historyList: some View {
         List {
-            Section("历史记录") {
+            Section {
                 ForEach(importer.history) { record in
                     Button {
                         importer.open(record)
@@ -85,19 +97,24 @@ struct ContentView: View {
                                 .foregroundStyle(.tint)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(record.name)
-                                    .foregroundStyle(.primary)
+                                    .foregroundStyle(.white)
                                 Text(record.date.formatted(date: .abbreviated,
                                                            time: .shortened))
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.white.opacity(0.6))
                             }
                         }
                     }
+                    .listRowBackground(Color.white.opacity(0.08))
                 }
                 .onDelete(perform: importer.delete)
+            } header: {
+                Text("历史记录")
+                    .foregroundStyle(.white.opacity(0.7))
             }
         }
         .listStyle(.plain)
+        .scrollContentBackground(.hidden)
     }
 
     // MARK: - Entry selection sheet
