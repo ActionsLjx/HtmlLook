@@ -11,6 +11,14 @@ import WebKit
 struct WebPreviewView: UIViewRepresentable {
 
     let site: ImportedSite
+    /// Bumped by the toolbar refresh button to trigger a reload.
+    var reloadToken: Int = 0
+
+    final class Coordinator {
+        var lastReloadToken = 0
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
         let webView = WKWebView()
@@ -19,7 +27,10 @@ struct WebPreviewView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
-        // Content is fixed for the lifetime of the preview.
+        guard context.coordinator.lastReloadToken != reloadToken else { return }
+        context.coordinator.lastReloadToken = reloadToken
+        // reloadFromOrigin bypasses the cache so on-disk edits show up.
+        webView.reloadFromOrigin()
     }
 }
 
@@ -28,16 +39,24 @@ struct PreviewScreen: View {
 
     let site: ImportedSite
     @Environment(\.dismiss) private var dismiss
+    @State private var reloadToken = 0
 
     var body: some View {
         NavigationStack {
-            WebPreviewView(site: site)
+            WebPreviewView(site: site, reloadToken: reloadToken)
                 .ignoresSafeArea(edges: .bottom)
                 .navigationTitle(site.name)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("关闭") { dismiss() }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            reloadToken += 1
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
                     }
                 }
         }

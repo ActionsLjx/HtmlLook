@@ -2,17 +2,20 @@
 //  SiteImporter.swift
 //  HtmlReview
 //
-//  Imports an HTML site (a folder or a zip archive) into the app sandbox
-//  and resolves the entry HTML file for preview. Opened sites are kept in
-//  Application Support so they can be reopened from the history list.
+//  Imports an HTML site (a folder or a zip archive) and resolves the entry
+//  HTML file for preview. Folder imports are persisted as security-scoped
+//  bookmarks so history entries always read the original, up-to-date
+//  directory; ZIP imports have no stable source, so their unzipped content
+//  is kept in Application Support instead.
 //
 
 import Foundation
 import Combine
 
 struct ImportedSite: Identifiable {
-    /// Root directory of the site inside the sandbox; WKWebView gets read
-    /// access to this so relative css/js/image references resolve.
+    /// Root directory of the site; WKWebView gets read access to this so
+    /// relative css/js/image references resolve. For bookmarked sites this
+    /// is the original folder, accessed under a security scope.
     let rootURL: URL
     /// The HTML file to load first.
     let entryURL: URL
@@ -29,11 +32,19 @@ struct SiteRecord: Identifiable, Codable {
     /// Entry HTML path relative to the site root, e.g. "pages/about.html".
     var entryPath: String
     var date: Date
+    /// Security-scoped bookmark of the original folder. Present for folder
+    /// imports; nil for ZIP imports, which keep a sandboxed copy instead.
+    var bookmark: Data?
 }
 
 final class SiteImporter: ObservableObject {
 
-    @Published var site: ImportedSite?
+    @Published var site: ImportedSite? {
+        didSet {
+            // Closing the preview releases the security scope, if any.
+            if site == nil { stopScope() }
+        }
+    }
     @Published var errorMessage: String?
     /// Multiple HTML files found and no index.html — the user must pick one.
     @Published var entryCandidates: [URL]?
@@ -42,11 +53,23 @@ final class SiteImporter: ObservableObject {
 
     private var stagingURL: URL?
     private var pendingRootURL: URL?
+    /// How the in-progress import should be persisted.
+    private var pendingMode: ImportMode = .sandboxCopy
+    /// Folder currently held open via a security scope (bookmarked sites).
+    private var activeScopeURL: URL?
+
+    private enum ImportMode {
+        /// Persist a security-scoped bookmark of the original folder.
+        case bookmark
+        /// Copy the site into the history store (ZIP imports, or the
+        /// fallback when bookmark creation fails).
+        case sandboxCopy
+    }
 
     /// Maximum number of history entries kept on disk.
     private let historyLimit = 20
 
-    /// Persistent container holding every history site's files.
+    /// Persistent container holding every ZIP-imported site's files.
     private var storeDirectory: URL {
         FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -77,19 +100,26 @@ final class SiteImporter: ObservableObject {
 
     // MARK: - Import
 
-    /// Copies a picked folder into the sandbox and resolves its entry file.
+    /// Resolves the entry file directly in the picked folder. The site is
+    /// persisted as a security-scoped bookmark instead of a sandbox copy,
+    /// so reopening it later always shows the original directory's latest
+    /// content.
     func importFolder(_ url: URL) {
-        prepareImport(from: url) { staging in
-            // copyItem requires the destination to not exist yet, so copy the
-            // folder *into* the staging directory under its original name.
-            let destination = staging.appendingPathComponent(url.lastPathComponent)
-            try FileManager.default.copyItem(at: url, to: destination)
-            return destination
-        }
+        errorMessage = nil
+        entryCandidates = nil
+        site = nil
+        pendingRootURL = nil
+        stopScope()
+
+        // The scope stays active through entry selection and preview.
+        beginScope(url)
+        pendingMode = .bookmark
+        resolveEntry(in: url)
     }
 
     /// Unzips a picked archive into the sandbox and resolves its entry file.
     func importArchive(_ url: URL) {
+        pendingMode = .sandboxCopy
         prepareImport(from: url) { staging in
             try WebArchive.unzip(zipURL: url, to: staging)
             // Archives often wrap the site in a single top-level folder.
@@ -116,6 +146,7 @@ final class SiteImporter: ObservableObject {
     /// Discards the pending import when the user cancels entry selection.
     func cancelEntrySelection() {
         cleanupStaging()
+        stopScope()
         pendingRootURL = nil
         entryCandidates = nil
     }
@@ -124,6 +155,11 @@ final class SiteImporter: ObservableObject {
 
     /// Opens a site from the history list.
     func open(_ record: SiteRecord) {
+        stopScope()
+        if let bookmark = record.bookmark {
+            openBookmarked(record, bookmarkData: bookmark)
+            return
+        }
         let root = siteRootURL(for: record)
         let entry = root.appendingPathComponent(record.entryPath)
         var isDirectory: ObjCBool = false
@@ -137,7 +173,44 @@ final class SiteImporter: ObservableObject {
         site = ImportedSite(rootURL: root, entryURL: entry, name: record.name)
     }
 
-    /// Deletes one history record and its files.
+    /// Reopens a folder import through its security-scoped bookmark.
+    private func openBookmarked(_ record: SiteRecord, bookmarkData: Data) {
+        var isStale = false
+        guard let root = try? URL(resolvingBookmarkData: bookmarkData,
+                                  bookmarkDataIsStale: &isStale) else {
+            errorMessage = "「\(record.name)」的原始位置已失效，无法打开"
+            delete(record)
+            return
+        }
+        // Keep the scope active for the lifetime of the preview so the
+        // WKWebView process retains read access to the folder.
+        beginScope(root)
+
+        let entry = root.appendingPathComponent(record.entryPath)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: entry.path,
+                                             isDirectory: &isDirectory),
+              !isDirectory.boolValue else {
+            errorMessage = "「\(record.name)」的文件已不存在，无法打开"
+            stopScope()
+            delete(record)
+            return
+        }
+
+        // Refresh a stale bookmark while the folder is accessible.
+        if isStale,
+           let index = history.firstIndex(where: { $0.id == record.id }),
+           let fresh = try? root.bookmarkData(options: .minimalBookmark,
+                                              includingResourceValuesForKeys: nil,
+                                              relativeTo: nil) {
+            history[index].bookmark = fresh
+            saveHistory()
+        }
+
+        site = ImportedSite(rootURL: root, entryURL: entry, name: record.name)
+    }
+
+    /// Deletes one history record and its sandboxed files, if any.
     func delete(_ record: SiteRecord) {
         try? FileManager.default.removeItem(
             at: storeDirectory.appendingPathComponent(record.id.uuidString))
@@ -216,6 +289,7 @@ final class SiteImporter: ObservableObject {
         switch candidates.count {
         case 0:
             cleanupStaging()
+            stopScope()
             errorMessage = "目录中没有找到 HTML 文件"
         case 1:
             finalize(rootURL: rootURL, entryURL: candidates[0])
@@ -225,16 +299,38 @@ final class SiteImporter: ObservableObject {
         }
     }
 
-    /// Moves the staged site into the history store, records it, and presents
-    /// it for preview. If persistence fails the preview still works from the
-    /// temporary staging directory.
+    /// Persists the import according to `pendingMode` and presents it for
+    /// preview. Folder imports store a security-scoped bookmark of the
+    /// original folder; if bookmark creation fails the site falls back to
+    /// a sandbox copy.
     private func finalize(rootURL: URL, entryURL: URL) {
         let name = rootURL.lastPathComponent
+        let entryPath = relativePath(of: entryURL, within: rootURL)
+
+        if pendingMode == .bookmark,
+           let bookmark = try? rootURL.bookmarkData(
+               options: .minimalBookmark,
+               includingResourceValuesForKeys: nil,
+               relativeTo: nil) {
+            let record = SiteRecord(id: UUID(), name: name, entryPath: entryPath,
+                                    date: Date(), bookmark: bookmark)
+            // Re-importing a site with the same name replaces the old entry.
+            if let existing = history.first(where: { $0.name == name }) {
+                delete(existing)
+            }
+            history.insert(record, at: 0)
+            trimHistory()
+            saveHistory()
+            // The scope started in importFolder stays active for the preview.
+            site = ImportedSite(rootURL: rootURL, entryURL: entryURL, name: name)
+            return
+        }
+
+        // Sandbox-copy path: ZIP imports and the bookmark fallback. If
+        // persistence fails the preview still works from the source.
         let fm = FileManager.default
-        let record = SiteRecord(id: UUID(),
-                                name: name,
-                                entryPath: relativePath(of: entryURL, within: rootURL),
-                                date: Date())
+        let record = SiteRecord(id: UUID(), name: name, entryPath: entryPath,
+                                date: Date(), bookmark: nil)
         let persistentRoot = siteRootURL(for: record)
 
         do {
@@ -250,19 +346,24 @@ final class SiteImporter: ObservableObject {
                 delete(existing)
             }
             history.insert(record, at: 0)
-            while history.count > historyLimit {
-                let removed = history.removeLast()
-                try? fm.removeItem(
-                    at: storeDirectory.appendingPathComponent(removed.id.uuidString))
-            }
+            trimHistory()
             saveHistory()
 
             site = ImportedSite(rootURL: persistentRoot,
                                 entryURL: persistentRoot.appendingPathComponent(record.entryPath),
                                 name: name)
         } catch {
-            // Preview from the staging directory without persistence.
+            // Preview from the source directory without persistence.
             site = ImportedSite(rootURL: rootURL, entryURL: entryURL, name: name)
+        }
+    }
+
+    /// Drops the oldest records beyond `historyLimit`, files included.
+    private func trimHistory() {
+        while history.count > historyLimit {
+            let removed = history.removeLast()
+            try? FileManager.default.removeItem(
+                at: storeDirectory.appendingPathComponent(removed.id.uuidString))
         }
     }
 
@@ -271,9 +372,15 @@ final class SiteImporter: ObservableObject {
               let records = try? JSONDecoder().decode([SiteRecord].self, from: data) else {
             return []
         }
-        // Drop records whose files are gone.
+        // Drop records whose files are gone. Bookmarked records are fully
+        // checked when opened; here we only verify the bookmark resolves.
         let fm = FileManager.default
         return records.filter { record in
+            if let bookmark = record.bookmark {
+                var isStale = false
+                return (try? URL(resolvingBookmarkData: bookmark,
+                                 bookmarkDataIsStale: &isStale)) != nil
+            }
             let entry = siteRootURL(for: record).appendingPathComponent(record.entryPath)
             return fm.fileExists(atPath: entry.path)
         }
@@ -284,6 +391,21 @@ final class SiteImporter: ObservableObject {
         try? FileManager.default.createDirectory(at: storeDirectory,
                                                  withIntermediateDirectories: true)
         try? data.write(to: manifestURL, options: .atomic)
+    }
+
+    /// Starts a security-scoped access claim on `url`, releasing any current
+    /// one. Calls to begin/stop must stay balanced — leaking them exhausts
+    /// the app's kernel resources.
+    private func beginScope(_ url: URL) {
+        stopScope()
+        if url.startAccessingSecurityScopedResource() {
+            activeScopeURL = url
+        }
+    }
+
+    private func stopScope() {
+        activeScopeURL?.stopAccessingSecurityScopedResource()
+        activeScopeURL = nil
     }
 
     /// Path of `url` relative to `root`, e.g. "pages/about.html".

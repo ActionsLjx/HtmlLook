@@ -26,8 +26,10 @@
 ### 历史记录
 
 - 导入成功的站点自动持久化，重启 App 后从首页「历史记录」一键重开
+- **文件夹导入以 security-scoped bookmark 持久化原始目录**，历史记录始终读取源目录的最新内容，修改文件后重开（或点预览页刷新按钮）即可看到最新效果
+- ZIP 导入没有稳定的源目录，解压后的内容仍保存在 App 沙盒中
 - 每条记录显示站点名称与导入时间
-- 左滑删除记录，站点文件一并清理
+- 左滑删除记录；ZIP 记录的站点文件一并清理，书签记录仅移除条目（不影响原始文件）
 - 同名站点重复导入自动替换旧记录；最多保留 20 条，超出自动清理最旧记录
 - 文件已失效的记录在启动时自动隐藏，打开失败时提示并移除
 
@@ -54,8 +56,9 @@
 
 ### 关键实现
 
-- **安全作用域**：文件选择器返回的是 security-scoped URL，先 `startAccessingSecurityScopedResource()` 并复制进 App 沙盒，保证 WKWebView 的 WebContent 进程有读取权限
-- **持久化布局**：站点文件存于 `Application Support/SiteHistory/<UUID>/site/`，元信息（名称、入口相对路径、导入时间）存于 `manifest.json`，启动时校验并恢复
+- **安全作用域与书签**：文件选择器返回 security-scoped URL。文件夹导入时创建 `bookmarkData`（security-scoped bookmark）持久化到历史记录，之后通过解析书签 + `startAccessingSecurityScopedResource()` 直接读取原始目录；作用域在预览期间保持持有，关闭预览时配对释放，避免内核资源泄漏
+- **WKWebView 读取授权**：`loadFileURL(allowingReadAccessTo:)` 在 App 持有安全作用域的前提下向 WebContent 进程授权站点根目录，因此原始目录中的相对路径资源可正常加载
+- **持久化布局**：ZIP 导入的站点文件存于 `Application Support/SiteHistory/<UUID>/site/`；所有记录的元信息（名称、入口相对路径、导入时间、可选的书签数据）存于 `manifest.json`，启动时校验并恢复
 - **工程结构**：使用 Xcode 16 的文件夹同步（`PBXFileSystemSynchronizedRootGroup`），新增源码文件自动加入 target
 - App 显示名「HTML 快看」通过 `INFOPLIST_KEY_CFBundleDisplayName` 配置
 
