@@ -22,6 +22,7 @@
 - **入口自动识别**：优先根目录 `index.html` / `index.htm`（大小写不敏感）
 - 目录中没有 index 且存在多个 HTML 时，弹出候选列表供手动选择入口页
 - 预览页支持关闭返回首页
+- **导航栏刷新按钮**：`reloadFromOrigin()` 绕过缓存从磁盘重载，配合书签持久化，修改源文件后无需退出预览即可看到最新效果（对沙盒拷贝的 ZIP 站点，刷新用于重置页面状态）
 
 ### 历史记录
 
@@ -43,16 +44,17 @@
 1. 打开 App，点击「导入文件夹」或「导入 ZIP 压缩包」
 2. 在系统文件选择器中选择站点目录或压缩包
 3. 自动进入全屏预览；若有多个候选 HTML，先选择入口页
-4. 之后可从首页「历史记录」直接打开已导入的站点
+4. 修改源文件后，点预览页右上角刷新按钮即可看到最新效果
+5. 之后可从首页「历史记录」直接打开已导入的站点
 
 ## 技术架构
 
 | 模块 | 文件 | 职责 |
 | --- | --- | --- |
 | 首页 | `HtmlReview/ContentView.swift` | 导入按钮（各挂一个 `fileImporter`）、历史记录列表、入口选择弹层、错误提示 |
-| 导入与持久化 | `HtmlReview/SiteImporter.swift` | security-scoped 访问、沙盒拷贝、入口检测、历史记录的读写与清理 |
+| 导入与持久化 | `HtmlReview/SiteImporter.swift` | security-scoped 书签持久化、沙盒拷贝（ZIP）、入口检测、历史记录的读写与清理 |
 | ZIP 解压 | `HtmlReview/WebArchive.swift` | 解析 ZIP local file header，Compression 框架解压 deflate，文件名编码处理，防 zip-slip |
-| 网页预览 | `HtmlReview/WebPreviewView.swift` | `UIViewRepresentable` 包装 WKWebView |
+| 网页预览 | `HtmlReview/WebPreviewView.swift` | `UIViewRepresentable` 包装 WKWebView，含刷新重载 |
 
 ### 关键实现
 
