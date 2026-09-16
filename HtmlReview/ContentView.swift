@@ -13,6 +13,7 @@ struct ContentView: View {
     @StateObject private var importer = SiteImporter()
     @State private var showFolderPicker = false
     @State private var showArchivePicker = false
+    @State private var showFilePicker = false
 
     var body: some View {
         VStack(spacing: 24) {
@@ -52,6 +53,19 @@ struct ContentView: View {
                 .fileImporter(isPresented: $showArchivePicker,
                               allowedContentTypes: [.zip]) { result in
                     handleImport(result, action: importer.importArchive)
+                }
+
+                Button {
+                    showFilePicker = true
+                } label: {
+                    Label("导入 HTML 文件", systemImage: "doc")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(.white)
+                .fileImporter(isPresented: $showFilePicker,
+                              allowedContentTypes: [.html]) { result in
+                    handleImport(result, action: importer.importFile)
                 }
             }
             .padding(.horizontal, 40)

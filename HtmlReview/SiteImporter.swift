@@ -2,11 +2,12 @@
 //  SiteImporter.swift
 //  HtmlReview
 //
-//  Imports an HTML site (a folder or a zip archive) and resolves the entry
-//  HTML file for preview. Folder imports are persisted as security-scoped
-//  bookmarks so history entries always read the original, up-to-date
-//  directory; ZIP imports have no stable source, so their unzipped content
-//  is kept in Application Support instead.
+//  Imports an HTML site (a folder, a zip archive, or a single HTML file)
+//  and resolves the entry HTML file for preview. Folder and single-file
+//  imports are persisted as security-scoped bookmarks so history entries
+//  always read the original, up-to-date content; ZIP imports have no
+//  stable source, so their unzipped content is kept in Application
+//  Support instead.
 //
 
 import Foundation
@@ -135,6 +136,75 @@ final class SiteImporter: ObservableObject {
         }
     }
 
+    /// Imports a single HTML file. The file itself is persisted as a
+    /// security-scoped bookmark so history entries reopen the original.
+    /// The security scope covers only the file, so the file itself is also
+    /// the web view's read-access root — pointing it at the parent directory
+    /// would leave the WebContent process without any access and render a
+    /// blank page. To preview a page with external assets, import its
+    /// folder instead.
+    func importFile(_ url: URL) {
+        errorMessage = nil
+        entryCandidates = nil
+        site = nil
+        pendingRootURL = nil
+        stopScope()
+
+        let ext = url.pathExtension.lowercased()
+        guard ext == "html" || ext == "htm" else {
+            errorMessage = "请选择 HTML 文件"
+            return
+        }
+
+        // The scope stays active for the lifetime of the preview.
+        beginScope(url)
+
+        let name = url.deletingPathExtension().lastPathComponent
+
+        if let bookmark = try? url.bookmarkData(
+            options: .minimalBookmark,
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil) {
+            let record = SiteRecord(id: UUID(), name: name,
+                                    entryPath: url.lastPathComponent,
+                                    date: Date(), bookmark: bookmark)
+            // Re-importing a file with the same name replaces the old entry.
+            if let existing = history.first(where: { $0.name == name }) {
+                delete(existing)
+            }
+            history.insert(record, at: 0)
+            trimHistory()
+            saveHistory()
+            site = ImportedSite(rootURL: url, entryURL: url, name: name)
+            return
+        }
+
+        // Bookmark creation failed: copy the file into the history store.
+        // If persistence fails the preview still works from the source.
+        let fm = FileManager.default
+        let record = SiteRecord(id: UUID(), name: name,
+                                entryPath: url.lastPathComponent,
+                                date: Date(), bookmark: nil)
+        let persistentRoot = siteRootURL(for: record)
+        do {
+            try fm.createDirectory(at: persistentRoot,
+                                   withIntermediateDirectories: true)
+            try fm.copyItem(at: url,
+                            to: persistentRoot.appendingPathComponent(record.entryPath))
+            if let existing = history.first(where: { $0.name == name }) {
+                delete(existing)
+            }
+            history.insert(record, at: 0)
+            trimHistory()
+            saveHistory()
+            site = ImportedSite(rootURL: persistentRoot,
+                                entryURL: persistentRoot.appendingPathComponent(record.entryPath),
+                                name: name)
+        } catch {
+            site = ImportedSite(rootURL: url, entryURL: url, name: name)
+        }
+    }
+
     /// Called when the user picks an entry file from `entryCandidates`.
     func chooseEntry(_ url: URL) {
         guard let root = pendingRootURL else { return }
@@ -173,15 +243,36 @@ final class SiteImporter: ObservableObject {
         site = ImportedSite(rootURL: root, entryURL: entry, name: record.name)
     }
 
-    /// Reopens a folder import through its security-scoped bookmark.
+    /// Reopens a folder or single-file import through its security-scoped
+    /// bookmark. Single-file bookmarks resolve to the file itself rather
+    /// than its containing folder.
     private func openBookmarked(_ record: SiteRecord, bookmarkData: Data) {
         var isStale = false
-        guard let root = try? URL(resolvingBookmarkData: bookmarkData,
-                                  bookmarkDataIsStale: &isStale) else {
+        guard let resolved = try? URL(resolvingBookmarkData: bookmarkData,
+                                      bookmarkDataIsStale: &isStale) else {
             errorMessage = "「\(record.name)」的原始位置已失效，无法打开"
             delete(record)
             return
         }
+
+        var resolvedIsDirectory: ObjCBool = false
+        let resolvedExists = FileManager.default.fileExists(
+            atPath: resolved.path, isDirectory: &resolvedIsDirectory)
+
+        // Single-file import: the bookmark points at the HTML file itself.
+        if resolvedExists && !resolvedIsDirectory.boolValue {
+            // Keep the scope active for the lifetime of the preview so the
+            // WKWebView process retains read access to the file. The file
+            // is also the read-access root — the scope covers nothing else.
+            beginScope(resolved)
+            refreshStaleBookmark(of: resolved, isStale: isStale, for: record)
+            site = ImportedSite(rootURL: resolved,
+                                entryURL: resolved,
+                                name: record.name)
+            return
+        }
+
+        let root = resolved
         // Keep the scope active for the lifetime of the preview so the
         // WKWebView process retains read access to the folder.
         beginScope(root)
@@ -197,17 +288,22 @@ final class SiteImporter: ObservableObject {
             return
         }
 
-        // Refresh a stale bookmark while the folder is accessible.
-        if isStale,
-           let index = history.firstIndex(where: { $0.id == record.id }),
-           let fresh = try? root.bookmarkData(options: .minimalBookmark,
-                                              includingResourceValuesForKeys: nil,
-                                              relativeTo: nil) {
-            history[index].bookmark = fresh
-            saveHistory()
-        }
+        refreshStaleBookmark(of: root, isStale: isStale, for: record)
 
         site = ImportedSite(rootURL: root, entryURL: entry, name: record.name)
+    }
+
+    /// Refreshes a stale bookmark while the resource is accessible.
+    private func refreshStaleBookmark(of url: URL, isStale: Bool,
+                                      for record: SiteRecord) {
+        guard isStale,
+              let index = history.firstIndex(where: { $0.id == record.id }),
+              let fresh = try? url.bookmarkData(
+                  options: .minimalBookmark,
+                  includingResourceValuesForKeys: nil,
+                  relativeTo: nil) else { return }
+        history[index].bookmark = fresh
+        saveHistory()
     }
 
     /// Deletes one history record and its sandboxed files, if any.
