@@ -11,14 +11,14 @@ struct ContentView: View {
     @State private var showFolderPicker = false
     @State private var showArchivePicker = false
     @State private var showFilePicker = false
+    @State private var showSettings = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
-                    welcomeHeader
-                    importSection
-                    historySection
+                    desktopHeader
+                    projectDesktop
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 24)
@@ -27,10 +27,21 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity)
             }
             .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("HTML 快看")
-            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showSettings = true } label: {
+                        Image(systemName: "gearshape.fill")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: 40, height: 40)
+                            .background(.regularMaterial, in: Circle())
+                    }
+                    .accessibilityLabel("设置与导入")
+                }
+            }
         }
         .tint(Color.accentColor)
+        .sheet(isPresented: $showSettings) { settingsSheet }
         .fileImporter(isPresented: $showFolderPicker, allowedContentTypes: [.folder]) { handleImport($0, action: importer.importFolder) }
         .fileImporter(isPresented: $showArchivePicker, allowedContentTypes: [.zip]) { handleImport($0, action: importer.importArchive) }
         .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.html]) { handleImport($0, action: importer.importFile) }
@@ -43,23 +54,74 @@ struct ContentView: View {
                message: { Text(importer.errorMessage ?? "") })
     }
 
-    private var welcomeHeader: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Image(systemName: "globe.americas.fill")
-                .font(.system(size: 34, weight: .medium))
-                .symbolRenderingMode(.palette)
-                .foregroundStyle(.white, .blue)
-                .frame(width: 64, height: 64)
-                .background(Color.accentColor.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            Text("预览本地网页")
-                .font(.title2.weight(.bold))
-                .foregroundStyle(.primary)
-            Text("导入 HTML 文件、站点文件夹或 ZIP，在设备上快速查看网页效果。")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+    private var desktopHeader: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("HTML 快看").font(.largeTitle.weight(.bold))
+            Text("你的网页项目") .font(.subheadline).foregroundStyle(.secondary)
         }
-        .accessibilityElement(children: .combine)
+    }
+
+    private var projectDesktop: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                sectionTitle("项目", subtitle: nil)
+                Spacer()
+                Text("\(importer.history.count)").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            }
+            if importer.history.isEmpty {
+                ContentUnavailableView {
+                    Label("桌面还是空的", systemImage: "square.grid.2x2")
+                } description: {
+                    Text("点右上角设置，导入你的第一个网页项目。")
+                }
+                .frame(maxWidth: .infinity, minHeight: 260)
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 78), spacing: 20)], alignment: .leading, spacing: 24) {
+                    ForEach(importer.history) { record in
+                        Button { importer.open(record) } label: {
+                            VStack(spacing: 8) {
+                                Image(systemName: "globe")
+                                    .font(.system(size: 28, weight: .medium))
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(.white, Color.accentColor)
+                                    .frame(width: 62, height: 62)
+                                    .background(LinearGradient(colors: [Color.accentColor, Color.blue.opacity(0.72)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .shadow(color: Color.accentColor.opacity(0.2), radius: 8, y: 4)
+                                Text(record.name).font(.caption).foregroundStyle(.primary).lineLimit(2).multilineTextAlignment(.center).frame(height: 32, alignment: .top)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu { Button("删除项目", role: .destructive) { importer.delete(record) } }
+                        .accessibilityLabel("打开\(record.name)")
+                    }
+                }
+                .padding(.vertical, 8)
+            }
+        }
+    }
+
+    private var settingsSheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("导入网页").font(.title2.weight(.bold))
+                        Text("选择项目所在的位置，导入后会作为图标显示在桌面。")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    importSection
+                    historySection
+                }
+                .padding(20)
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("完成") { showSettings = false } } }
+        }
+        .presentationDetents([.large])
     }
 
     private var importSection: some View {
