@@ -42,10 +42,12 @@ struct ContentView: View {
         }
         .tint(Color.accentColor)
         .sheet(isPresented: $showSettings) { settingsSheet }
-        .fileImporter(isPresented: $showFolderPicker, allowedContentTypes: [.folder]) { handleImport($0, action: importer.importFolder) }
-        .fileImporter(isPresented: $showArchivePicker, allowedContentTypes: [.zip]) { handleImport($0, action: importer.importArchive) }
-        .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.html]) { handleImport($0, action: importer.importFile) }
         .fullScreenCover(item: $importer.site) { PreviewScreen(site: $0) }
+        .onChange(of: importer.site?.id) { _, newID in
+            // The importer presents the preview as soon as it finishes. Close
+            // the settings sheet first so the preview becomes the top screen.
+            if newID != nil { showSettings = false }
+        }
         .sheet(isPresented: entrySelectionPresented, onDismiss: {
             if importer.entryCandidates != nil { importer.cancelEntrySelection() }
         }) { entrySelectionSheet }
@@ -122,6 +124,17 @@ struct ContentView: View {
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("完成") { showSettings = false } } }
         }
         .presentationDetents([.large])
+        // Present fileImporter from the settings sheet's own hierarchy. A
+        // picker attached to the covered root view can fail to present on iOS.
+        .fileImporter(isPresented: $showFolderPicker, allowedContentTypes: [.folder]) {
+            handleImport($0, action: importer.importFolder)
+        }
+        .fileImporter(isPresented: $showArchivePicker, allowedContentTypes: [.zip]) {
+            handleImport($0, action: importer.importArchive)
+        }
+        .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.html]) {
+            handleImport($0, action: importer.importFile)
+        }
     }
 
     private var importSection: some View {
